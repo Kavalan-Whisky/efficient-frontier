@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>效率前緣實驗室 — Markowitz 投資組合最佳化</title>
+<style>
+:root{--bg:#0d1220;--card:#161e33;--card2:#1c2742;--ink:#e8ecf6;--mut:#9aa7c4;--acc:#ffb454;--acc2:#4cc9f0;--good:#51cf8a;--bad:#ff6b7a;--line:#2a3757}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 6px;max-width:1120px;margin:auto}h1{font-size:1.55rem;margin:0 0 4px}.sub{color:var(--mut);margin:0}
+main{max-width:1120px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.warn{background:#3a2410;border:1px solid var(--acc);border-radius:12px;padding:10px 14px;font-size:.92rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:1.05rem;margin:0 0 10px}.grid{display:grid;gap:14px}@media(min-width:860px){.grid2{grid-template-columns:1fr 1fr}}
+table{width:100%;border-collapse:collapse;font-size:.92rem}th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left}
+input[type=number],input[type=text]{width:84px;background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:6px;font-size:.95rem}
+input[type=text]{width:110px}
+button{padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer;font-size:.95rem}
+button.on{background:var(--acc);color:#221503;font-weight:700;border-color:var(--acc)}
+.seg{display:flex;gap:8px;flex-wrap:wrap}.seg button{flex:1;min-width:110px}
+canvas{width:100%;height:auto;display:block;background:var(--card2);border-radius:10px}
+.mut{color:var(--mut);font-size:.88rem}.ok{color:var(--good)}.bad{color:var(--bad)}
+label.ctl{display:block;margin:10px 0;font-size:.92rem}label.ctl b{float:right;color:var(--acc)}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.kpi div{background:var(--card2);border-radius:10px;padding:10px}.kpi span{display:block;color:var(--mut);font-size:.8rem}.kpi b{font-size:1.12rem;font-variant-numeric:tabular-nums}
+footer{max-width:1120px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.86rem}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>🎯 效率前緣實驗室</h1>
+<p class="sub">Markowitz 均值–變異數最佳化：效率前緣、最小變異數組合、切點組合（最大 Sharpe）與資本市場線 CML。</p>
+</header>
+<main>
+<div class="warn"><strong>⚠️ 非投資建議：</strong>本頁為教學模擬工具，資產報酬、波動度與相關係數皆為<strong>模擬／示範數據</strong>，非任何資產的真實或預期績效。效率前緣對輸入參數極度敏感（「誤差極大化」問題），過去報酬不代表未來。本頁不構成投資建議。</div>
+
+<section class="card">
+<h2>資產輸入（模擬示範值，可編輯）</h2>
+<div class="scroll"><table>
+<thead><tr><th>資產</th><th>預期報酬 μ (%)</th><th>波動度 σ (%)</th><th></th></tr></thead>
+<tbody id="assetBody"></tbody>
+</table></div>
+<p><button id="btnAdd" type="button">＋ 新增資產</button> <span class="mut">2～6 項資產</span></p>
+<h2 style="margin-top:14px">相關係數矩陣 ρ</h2>
+<div class="scroll"><table id="corrTable"></table></div>
+<p class="mut" id="psdNote"></p>
+<label class="ctl">無風險利率 r<sub>f</sub> <b id="vRf"></b><input id="rngRf" type="range" min="0" max="8" step="0.1" value="1.5"></label>
+<div class="seg" role="group" aria-label="放空限制">
+<button id="btnShort" class="on" type="button">允許放空（解析解）</button>
+<button id="btnLong" type="button">禁止放空（w ≥ 0）</button>
+</div>
+<p class="mut">允許放空時用 Lagrange 乘數封閉解；禁止放空時以子集合枚舉精確解二次規劃（n ≤ 6，枚舉所有可能為正的權重集合並檢驗 KKT 條件）。</p>
+</section>
+
+<section class="card">
+<h2>效率前緣與資本市場線</h2>
+<canvas id="cvFrontier" width="760" height="460"></canvas>
+<p class="mut">橘線＝效率前緣（上半部）；灰線＝前緣下半部（無效率）；藍線＝資本市場線 CML（r<sub>f</sub> → 切點組合）；圓點＝個別資產；灰點＝隨機權重組合（示範散布）；★＝切點組合；◆＝全域最小變異數 GMV；●＝目前選取組合。</p>
+</section>
+
+<section class="card">
+<h2>選取組合</h2>
+<div class="seg">
+<button id="btnGMV" type="button">◆ 最小變異數 GMV</button>
+<button id="btnTan" class="on" type="button">★ 切點組合（最大 Sharpe）</button>
+<button id="btnCustom" type="button">自訂目標報酬</button>
+</div>
+<label class="ctl">目標報酬 μ<sub>p</sub> <b id="vTarget"></b><input id="rngTarget" type="range" min="-5" max="25" step="0.1" value="8"></label>
+<div class="kpi">
+<div><span>預期報酬</span><b id="kRet">—</b></div>
+<div><span>波動度（風險）</span><b id="kVol">—</b></div>
+<div><span>Sharpe 比率</span><b id="kSharpe">—</b></div>
+<div><span>權重加總</span><b id="kSum">—</b></div>
+</div>
+<div class="grid grid2" style="margin-top:12px">
+<div class="scroll"><table><thead><tr><th>資產</th><th>權重</th><th>風險貢獻*</th></tr></thead><tbody id="weightBody"></tbody></table>
+<p class="mut">*邊際風險貢獻佔比：w<sub>i</sub>(Σw)<sub>i</sub> / σ<sub>p</sub>²，加總為 100%（放空時可為負）。</p></div>
+<canvas id="cvWeights" width="560" height="340"></canvas>
+</div>
+<p class="mut" id="selNote"></p>
+</section>
+
+<section class="card"><h2>關鍵組合對照</h2>
+<div class="scroll"><table>
+<thead><tr><th>組合</th><th>預期報酬</th><th>波動度</th><th>Sharpe</th><th>權重</th></tr></thead>
+<tbody id="compareBody"></tbody></table></div>
+</section>
+
+<section class="card"><h2>模型假設與簡化（誠實標示）</h2>
+<ul class="mut" style="margin:0;padding-left:20px">
+<li>單期均值–變異數模型：投資人只在乎預期報酬與變異數；報酬分配、尾部風險、流動性未納入。</li>
+<li>μ、σ、ρ 視為已知常數 — 實務上皆為估計值且誤差很大，最佳權重因此不穩定。</li>
+<li>不考慮交易成本、稅負、最小交易單位與再平衡；CML 假設能以 r<sub>f</sub> 無限制借貸。</li>
+<li>相關係數矩陣須為半正定（PSD）；若輸入使矩陣非 PSD，本頁會警告且隨機組合散布將停用。</li>
+</ul></section>
+</main>
+<footer><p><strong>免責聲明 Disclaimer：</strong>本網站為非營利教學用途，內容僅供教育與資訊參考，<strong>不構成投資建議</strong>，亦非要約或招攬。所有數據均為模擬示範；模擬或過去績效不代表未來表現，投資涉及風險，可能損失本金。</p></footer>
+<script>
+"use strict";
+/* ---------- linear algebra (pure) ---------- */
+function matVec(A,x){return A.map(function(row){return row.reduce(function(s,v,j){return s+v*x[j];},0);});}
+function dot(a,b){return a.reduce(function(s,v,i){return s+v*b[i];},0);}
+function matInverse(A){ /* Gauss-Jordan with partial pivoting; null if singular */
+  var n=A.length,M=A.map(function(row,i){return row.concat(A.map(function(_,j){return i===j?1:0;}));});
+  for(var col=0;col<n;col++){
+    var piv=col;for(var r=col+1;r<n;r++)if(Math.abs(M[r][col])>Math.abs(M[piv][col]))piv=r;
+    if(Math.abs(M[piv][col])<1e-14)return null;
+    var tmp=M[col];M[col]=M[piv];M[piv]=tmp;
+    var d=M[col][col];M[col]=M[col].map(function(v){return v/d;});
+    for(var r2=0;r2<n;r2++){if(r2===col)continue;var f=M[r2][col];
+      if(f!==0)M[r2]=M[r2].map(function(v,j){return v-f*M[col][j];});}
+  }
+  return M.map(function(row){return row.slice(n);});
+}
+function solveLinear(A,b){ /* Gaussian elimination, partial pivoting */
+  var n=A.length,M=A.map(function(row,i){return row.concat([b[i]]);});
+  for(var col=0;col<n;col++){
+    var piv=col;for(var r=col+1;r<n;r++)if(Math.abs(M[r][col])>Math.abs(M[piv][col]))piv=r;
+    if(Math.abs(M[piv][col])<1e-14)return null;
+    var t=M[col];M[col]=M[piv];M[piv]=t;
+    for(var r2=col+1;r2<n;r2++){var f=M[r2][col]/M[col][col];
+      if(f!==0)for(var j=col;j<=n;j++)M[r2][j]-=f*M[col][j];}
+  }
+  var x=new Array(n).fill(0);
+  for(var i=n-1;i>=0;i--){var sum=M[i][n];
+    for(var k=i+1;k<n;k++)sum-=M[i][k]*x[k];
+    x[i]=sum/M[i][i];}
+  return x;
+}
+function cholesky(A){ /* lower L with A=LL^T, or null if not PSD (tol) */
+  var n=A.length,L=Array.from({length:n},function(){return new Array(n).fill(0);});
+  for(var i=0;i<n;i++)for(var j=0;j<=i;j++){
+    var s=A[i][j]-dot(L[i].slice(0,j),L[j].slice(0,j));
+    if(i===j){if(s<-1e-10)return null;L[i][j]=Math.sqrt(Math.max(s,0));}
+    else L[i][j]=L[j][j]===0?0:s/L[j][j];
+  }
+  return L;
+}
+function isPSD(A){return cholesky(A)!==null;}
+function covarianceMatrix(vols,corr){
+  return vols.map(function(vi,i){return vols.map(function(vj,j){return vi*vj*corr[i][j];});});
+}
+function portfolioStats(w,mu,cov,rf){
+  var ret=dot(w,mu),variance=dot(w,matVec(cov,w));
+  var vol=Math.sqrt(Math.max(variance,0));
+  return {weights:w.slice(),ret:ret,variance:variance,vol:vol,
+    sharpe:vol>0?(ret-(rf||0))/vol:NaN};
+}
+/* Closed-form frontier constants: A=1'Σ⁻¹1, B=1'Σ⁻¹μ, C=μ'Σ⁻¹μ, D=AC−B² */
+function frontierConstants(mu,cov){
+  var inv=matInverse(cov);if(!inv)return null;
+  var ones=mu.map(function(){return 1;});
+  var inv1=matVec(inv,ones),invMu=matVec(inv,mu);
+  var A=dot(ones,inv1),B=dot(ones,invMu),C=dot(mu,invMu);
+  return {inv:inv,inv1:inv1,invMu:invMu,A:A,B:B,C:C,D:A*C-B*B};
+}
+function frontierPoint(mu,cov,targetRet){ /* unconstrained (shorting allowed) min-variance at target */
+  var fc=frontierConstants(mu,cov);if(!fc||Math.abs(fc.D)<1e-18)return null;
+  var l1=(fc.C-fc.B*targetRet)/fc.D,l2=(fc.A*targetRet-fc.B)/fc.D;
+  var w=fc.inv1.map(function(v,i){return l1*v+l2*fc.invMu[i];});
+  var st=portfolioStats(w,mu,cov,0);
+  st.varianceFormula=(fc.A*targetRet*targetRet-2*fc.B*targetRet+fc.C)/fc.D;
+  return st;
+}
+function gmvPortfolio(mu,cov,rf){
+  var fc=frontierConstants(mu,cov);if(!fc)return null;
+  var w=fc.inv1.map(function(v){return v/fc.A;});
+  return portfolioStats(w,mu,cov,rf||0);
+}
+function tangencyPortfolio(mu,cov,rf){
+  var fc=frontierConstants(mu,cov);if(!fc)return null;
+  var excess=mu.map(function(m){return m-rf;});
+  var z=matVec(fc.inv,excess),sum=dot(z,mu.map(function(){return 1;}));
+  if(Math.abs(sum)<1e-14)return null;
+  var w=z.map(function(v){return v/sum;});
+  return portfolioStats(w,mu,cov,rf);
+}
+function cmlReturn(sigma,rf,tangency){return rf+tangency.sharpe*sigma;}
+/* Long-only min-variance at target return: exact active-set by subset enumeration.
+   For each subset S solve equality QP on S; keep feasible (w>=0) with KKT multipliers >=0. */
+function longOnlyPoint(mu,cov,targetRet){
+  var n=mu.length,best=null;
+  for(var mask=1;mask<(1<<n);mask++){
+    var idx=[];for(var i=0;i<n;i++)if(mask&(1<<i))idx.push(i);
+    var k=idx.length;
+    if(k===1){var w1=new Array(n).fill(0);w1[idx[0]]=1;
+      if(Math.abs(mu[idx[0]]-targetRet)<1e-9){
+        var s1=portfolioStats(w1,mu,cov,0);
+        if(!best||s1.variance<best.variance)best=s1;}
+      continue;}
+    /* KKT: [2Σ_SS  -1  -μ_S; 1' 0 0; μ_S' 0 0] [w;λ1;λ2] = [0;1;target] */
+    var size=k+2,K=[],rhs=[];
+    for(var a=0;a<k;a++){var row=[];
+      for(var b=0;b<k;b++)row.push(2*cov[idx[a]][idx[b]]);
+      row.push(-1);row.push(-mu[idx[a]]);K.push(row);rhs.push(0);}
+    var r1=new Array(size).fill(0),r2=new Array(size).fill(0);
+    for(var c=0;c<k;c++){r1[c]=1;r2[c]=mu[idx[c]];}
+    K.push(r1);rhs.push(1);K.push(r2);rhs.push(targetRet);
+    var sol=solveLinear(K,rhs);if(!sol)continue;
+    var w=new Array(n).fill(0),feasible=true;
+    for(var d=0;d<k;d++){if(sol[d]<-1e-9)feasible=false;w[idx[d]]=Math.max(sol[d],0);}
+    if(!feasible)continue;
+    var sum=w.reduce(function(s,v){return s+v;},0);
+    if(Math.abs(sum-1)>1e-6||Math.abs(dot(w,mu)-targetRet)>1e-6)continue;
+    /* KKT: gradient 2Σw − λ1·1 − λ2·μ must be >=0 on inactive assets */
+    var grad=matVec(cov,w).map(function(v){return 2*v;});
+    var l1=sol[k],l2=sol[k+1],kkt=true;
+    for(var e=0;e<n;e++){if(mask&(1<<e))continue;
+      if(grad[e]-l1-l2*mu[e]<-1e-7)kkt=false;}
+    if(!kkt)continue;
+    var st=portfolioStats(w,mu,cov,0);
+    if(!best||st.variance<best.variance-1e-15)best=st;
+  }
+  return best;
+}
+function longOnlyGMV(mu,cov,rf){ /* exact: subset enumeration with KKT check */
+  var n=mu.length,best=null;
+  for(var mask=1;mask<(1<<n);mask++){
+    var idx=[];for(var i=0;i<n;i++)if(mask&(1<<i))idx.push(i);
+    var sub=idx.map(function(a){return idx.map(function(b){return cov[a][b];});});
+    var inv=matInverse(sub);if(!inv)continue;
+    var z=matVec(inv,idx.map(function(){return 1;}));
+    var denom=z.reduce(function(s2,v){return s2+v;},0);
+    if(Math.abs(denom)<1e-16)continue;
+    var w=new Array(n).fill(0),feasible=true;
+    idx.forEach(function(a,k){w[a]=z[k]/denom;if(w[a]<-1e-10)feasible=false;});
+    if(!feasible)continue;
+    var grad=matVec(cov,w).map(function(v){return 2*v;});
+    var lambda=2/denom,kkt=true;
+    for(var e=0;e<n;e++){if(mask&(1<<e))continue;
+      if(grad[e]-lambda<-1e-8)kkt=false;}
+    if(!kkt)continue;
+    var st=portfolioStats(w,mu,cov,rf||0);
+    if(!best||st.variance<best.variance-1e-15)best=st;
+  }
+  return best;
+}
+function longOnlyTangency(mu,cov,rf){ /* max Sharpe over long-only frontier scan + golden refine on target */
+  var lo=Math.min.apply(null,mu),hi=Math.max.apply(null,mu);
+  function sharpeAt(t){var p=longOnlyPoint(mu,cov,t);
+    return p&&p.vol>0?(p.ret-rf)/p.vol:-Infinity;}
+  var bestT=lo,bestS=-Infinity;
+  for(var i=0;i<=60;i++){var t=lo+(hi-lo)*i/60,s=sharpeAt(t);
+    if(s>bestS){bestS=s;bestT=t;}}
+  var step=(hi-lo)/60,a=Math.max(lo,bestT-step),b=Math.min(hi,bestT+step);
+  for(var it=0;it<60;it++){var m1=a+(b-a)*0.382,m2=a+(b-a)*0.618;
+    if(sharpeAt(m1)<sharpeAt(m2))a=m1;else b=m2;}
+  var p=longOnlyPoint(mu,cov,(a+b)/2);
+  if(p)p.sharpe=p.vol>0?(p.ret-rf)/p.vol:NaN;
+  return p;
+}
+function efficientFrontier(mu,cov,opts){
+  opts=opts||{};var n=opts.points||60,longOnly=!!opts.longOnly;
+  var gmv=opts.gmv||(longOnly?longOnlyGMV(mu,cov,0):gmvPortfolio(mu,cov,0));
+  if(!gmv)return {points:[],gmv:null};
+  var lo=opts.minRet!=null?opts.minRet:Math.min(gmv.ret,Math.min.apply(null,mu));
+  var hi=opts.maxRet!=null?opts.maxRet:Math.max.apply(null,mu)*1.15;
+  if(longOnly)hi=Math.max.apply(null,mu);
+  var pts=[];
+  for(var i=0;i<n;i++){var t=lo+(hi-lo)*i/(n-1);
+    var p=longOnly?longOnlyPoint(mu,cov,t):frontierPoint(mu,cov,t);
+    if(p)pts.push({target:t,ret:p.ret,vol:p.vol,weights:p.weights,efficient:t>=gmv.ret-1e-12});}
+  return {points:pts,gmv:gmv};
+}
+function mulberry32(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;
+  var t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;
+  return ((t^t>>>14)>>>0)/4294967296;};}
+function randomPortfolios(mu,cov,count,seed){ /* Dirichlet(1..1) long-only weights */
+  var rnd=mulberry32(seed==null?42:seed),out=[];
+  for(var i=0;i<(count||300);i++){
+    var raw=mu.map(function(){return -Math.log(1-rnd());});
+    var sum=raw.reduce(function(s,v){return s+v;},0);
+    var w=raw.map(function(v){return v/sum;});
+    var st=portfolioStats(w,mu,cov,0);out.push({ret:st.ret,vol:st.vol,weights:w});}
+  return out;
+}
+function riskContributions(w,cov){
+  var sw=matVec(cov,w),variance=dot(w,sw);
+  return w.map(function(wi,i){return variance>0?wi*sw[i]/variance:0;});
+}
+/* ---------- UI state ---------- */
+var state={longOnly:false,selection:"tangency",
+  assets:[{name:"台股大型股",mu:8,vol:18},{name:"美股指數",mu:9,vol:16},
+          {name:"投資級債券",mu:3.5,vol:6},{name:"黃金",mu:5,vol:14}],
+  corr:[[1,0.55,-0.1,0.05],[0.55,1,-0.15,0.1],[-0.1,-0.15,1,0.15],[0.05,0.1,0.15,1]]};
+function $(id){return document.getElementById(id);}
+function inputs(){
+  var mu=state.assets.map(function(a){return a.mu/100;});
+  var vols=state.assets.map(function(a){return a.vol/100;});
+  return {mu:mu,vols:vols,cov:covarianceMatrix(vols,state.corr),rf:+$("rngRf").value/100};
+}
+function pct(x,n){return isFinite(x)?(x*100).toFixed(n==null?2:n)+"%":"—";}
+function ctx2d(cv){if(!cv||!cv.getContext)return null;try{return cv.getContext("2d");}catch(e){return null;}}
+function buildInputs(){
+  $("assetBody").innerHTML=state.assets.map(function(a,i){
+    return "<tr><td><input type='text' data-a='"+i+"' data-f='name' value='"+a.name+"' aria-label='資產名稱'></td>"+
+    "<td><input type='number' step='0.1' data-a='"+i+"' data-f='mu' value='"+a.mu+"'></td>"+
+    "<td><input type='number' step='0.1' min='0.1' data-a='"+i+"' data-f='vol' value='"+a.vol+"'></td>"+
+    "<td><button type='button' data-del='"+i+"' aria-label='刪除'>✕</button></td></tr>";}).join("");
+  var head="<tr><th></th>"+state.assets.map(function(a){return "<th>"+a.name+"</th>";}).join("")+"</tr>";
+  var rows=state.assets.map(function(a,i){
+    return "<tr><td>"+a.name+"</td>"+state.assets.map(function(_,j){
+      if(i===j)return "<td>1.00</td>";
+      return "<td><input type='number' step='0.05' min='-0.99' max='0.99' style='width:70px' data-ci='"+i+"' data-cj='"+j+"' value='"+state.corr[i][j]+"'></td>";
+    }).join("")+"</tr>";}).join("");
+  $("corrTable").innerHTML=head+rows;
+  Array.prototype.forEach.call(document.querySelectorAll("[data-a]"),function(el){
+    el.addEventListener("input",function(){
+      var i=+el.getAttribute("data-a"),f=el.getAttribute("data-f");
+      state.assets[i][f]=f==="name"?el.value:(parseFloat(el.value)||0);
+      if(f==="name")buildInputs();render();});});
+  Array.prototype.forEach.call(document.querySelectorAll("[data-del]"),function(el){
+    el.addEventListener("click",function(){
+      if(state.assets.length<=2)return;
+      var i=+el.getAttribute("data-del");
+      state.assets.splice(i,1);
+      state.corr.splice(i,1);state.corr.forEach(function(r){r.splice(i,1);});
+      buildInputs();render();});});
+  Array.prototype.forEach.call(document.querySelectorAll("[data-ci]"),function(el){
+    el.addEventListener("input",function(){
+      var i=+el.getAttribute("data-ci"),j=+el.getAttribute("data-cj");
+      var v=Math.max(-0.99,Math.min(0.99,parseFloat(el.value)||0));
+      state.corr[i][j]=v;state.corr[j][i]=v;render();});
+    el.addEventListener("change",buildInputs);});
+}
+function selectedPortfolio(inp,pre){
+  var target=+$("rngTarget").value/100;
+  var p=null,note="";
+  if(state.selection==="gmv"){
+    p=pre?pre.gmv:(state.longOnly?longOnlyGMV(inp.mu,inp.cov,inp.rf):gmvPortfolio(inp.mu,inp.cov,inp.rf));
+    note="全域最小變異數組合（GMV）：所有組合中波動度最低者，位於前緣最左端。";
+  }else if(state.selection==="tangency"){
+    p=pre?pre.tan:(state.longOnly?longOnlyTangency(inp.mu,inp.cov,inp.rf):tangencyPortfolio(inp.mu,inp.cov,inp.rf));
+    note="切點組合：Sharpe 比率最高者；CML 為通過 r_f 與切點的直線，線上組合（無風險資產＋切點組合）支配其他組合。";
+  }else{
+    p=state.longOnly?longOnlyPoint(inp.mu,inp.cov,target):frontierPoint(inp.mu,inp.cov,target);
+    if(p)p.sharpe=p.vol>0?(p.ret-inp.rf)/p.vol:NaN;
+    note=p?"在目標報酬 "+pct(target)+" 下變異數最小的組合。":
+      "此目標報酬在目前限制下不可行（禁止放空時目標須介於最低與最高資產報酬之間）。";
+  }
+  return {p:p,note:note};
+}
+function drawFrontier(inp,front,tan,gmv,sel){
+  var cv=$("cvFrontier"),c=ctx2d(cv);if(!c)return;
+  var W=cv.width,H=cv.height,padL=58,padR=16,padT=16,padB=36;
+  var pts=front.points;
+  var xMax=0.05,yMin=inp.rf,yMax=0.05;
+  pts.forEach(function(p){xMax=Math.max(xMax,p.vol);yMax=Math.max(yMax,p.ret);yMin=Math.min(yMin,p.ret);});
+  inp.mu.forEach(function(m,i){xMax=Math.max(xMax,inp.vols[i]);yMax=Math.max(yMax,m);yMin=Math.min(yMin,m);});
+  xMax*=1.12;yMax+=0.015;yMin-=0.015;
+  function X(v){return padL+v/xMax*(W-padL-padR);}
+  function Y(r){return H-padB-(r-yMin)/(yMax-yMin)*(H-padT-padB);}
+  c.clearRect(0,0,W,H);c.font="12px system-ui";c.fillStyle="#9aa7c4";c.strokeStyle="#2a3757";
+  for(var i=0;i<=4;i++){var xv=xMax*i/4,yv=yMin+(yMax-yMin)*i/4;
+    c.beginPath();c.moveTo(X(xv),padT);c.lineTo(X(xv),H-padB);c.stroke();
+    c.beginPath();c.moveTo(padL,Y(yv));c.lineTo(W-padR,Y(yv));c.stroke();
+    c.fillText((xv*100).toFixed(0)+"%",X(xv)-10,H-14);
+    c.fillText((yv*100).toFixed(0)+"%",14,Y(yv)+4);}
+  c.fillText("波動度 σ →",W-110,H-14);c.fillText("預期報酬 μ",padL,padT-2);
+  if(isPSD(state.corr)){
+    c.fillStyle="rgba(154,167,196,0.35)";
+    randomPortfolios(inp.mu,inp.cov,350,42).forEach(function(p){
+      c.beginPath();c.arc(X(p.vol),Y(p.ret),2,0,7);c.fill();});
+  }
+  /* CML */
+  if(tan&&isFinite(tan.sharpe)){c.strokeStyle="#4cc9f0";c.lineWidth=2;c.setLineDash([7,5]);
+    c.beginPath();c.moveTo(X(0),Y(inp.rf));c.lineTo(X(xMax),Y(cmlReturn(xMax,inp.rf,tan)));c.stroke();c.setLineDash([]);
+    c.fillStyle="#4cc9f0";c.fillText("CML",X(xMax)-34,Y(cmlReturn(xMax,inp.rf,tan))-6);}
+  /* frontier: inefficient grey, efficient orange */
+  [["#66779e",false],["#ffb454",true]].forEach(function(cfg){
+    c.strokeStyle=cfg[0];c.lineWidth=2.6;c.beginPath();var started=false;
+    pts.forEach(function(p){if(p.efficient!==cfg[1])return;
+      if(!started){c.moveTo(X(p.vol),Y(p.ret));started=true;}else c.lineTo(X(p.vol),Y(p.ret));});
+    c.stroke();});
+  c.font="12px system-ui";
+  inp.mu.forEach(function(m,i){c.fillStyle="#e8ecf6";
+    c.beginPath();c.arc(X(inp.vols[i]),Y(m),4.5,0,7);c.fill();
+    c.fillText(state.assets[i].name,X(inp.vols[i])+7,Y(m)+4);});
+  function mark(p,sym,color){if(!p)return;c.fillStyle=color;c.font="17px system-ui";
+    c.fillText(sym,X(p.vol)-8,Y(p.ret)+6);c.font="12px system-ui";}
+  mark(gmv,"◆","#51cf8a");mark(tan,"★","#ffb454");
+  if(sel){c.strokeStyle="#ff6b7a";c.lineWidth=2.4;
+    c.beginPath();c.arc(X(sel.vol),Y(sel.ret),8,0,7);c.stroke();}
+  c.fillStyle="#9aa7c4";c.fillText("r_f",X(0)+4,Y(inp.rf)-5);
+}
+function drawWeights(p){
+  var cv=$("cvWeights"),c=ctx2d(cv);if(!c||!p)return;
+  var W=cv.width,H=cv.height;c.clearRect(0,0,W,H);c.font="13px system-ui";
+  var n=p.weights.length,bh=Math.min(44,(H-30)/n),zeroX=170,scale=(W-zeroX-70);
+  var maxAbs=Math.max.apply(null,p.weights.map(Math.abs).concat([0.2]));
+  p.weights.forEach(function(w,i){var y=16+i*bh;
+    c.fillStyle="#9aa7c4";c.fillText(state.assets[i].name,8,y+bh/2+4);
+    c.fillStyle=w>=0?"#ffb454":"#ff6b7a";
+    var bw=w/maxAbs*scale;
+    c.fillRect(w>=0?zeroX:zeroX+bw,y+4,Math.abs(bw),bh-12);
+    c.fillStyle="#e8ecf6";c.fillText((w*100).toFixed(1)+"%",zeroX+(w>=0?bw+6:bw-52),y+bh/2+4);});
+  c.strokeStyle="#55648c";c.beginPath();c.moveTo(zeroX,8);c.lineTo(zeroX,H-8);c.stroke();
+}
+function render(){
+  var inp=inputs();
+  $("vRf").textContent=pct(inp.rf,1);
+  $("vTarget").textContent=(+$("rngTarget").value).toFixed(1)+"%";
+  var psd=isPSD(state.corr);
+  $("psdNote").innerHTML=psd?'<span class="ok">✓ 相關係數矩陣為半正定（PSD），共變異數矩陣合法。</span>':
+    '<span class="bad">✗ 警告：相關係數矩陣非半正定，不存在對應的聯合分配；結果可能無意義，隨機組合散布已停用。</span>';
+  var gmv=state.longOnly?longOnlyGMV(inp.mu,inp.cov,inp.rf):gmvPortfolio(inp.mu,inp.cov,inp.rf);
+  var tan=state.longOnly?longOnlyTangency(inp.mu,inp.cov,inp.rf):tangencyPortfolio(inp.mu,inp.cov,inp.rf);
+  var front=efficientFrontier(inp.mu,inp.cov,{longOnly:state.longOnly,points:state.longOnly?41:70,gmv:gmv});
+  var sel=selectedPortfolio(inp,{gmv:gmv,tan:tan});
+  drawFrontier(inp,front,tan,gmv,sel.p);
+  var p=sel.p;
+  $("kRet").textContent=p?pct(p.ret):"不可行";
+  $("kVol").textContent=p?pct(p.vol):"—";
+  $("kSharpe").textContent=p&&isFinite(p.sharpe)?p.sharpe.toFixed(3):"—";
+  $("kSum").textContent=p?p.weights.reduce(function(s,v){return s+v;},0).toFixed(6):"—";
+  $("selNote").textContent=sel.note+(state.longOnly?"（禁止放空模式：所有權重 ≥ 0）":"（允許放空模式：負權重代表放空）");
+  if(p){var rc=riskContributions(p.weights,inp.cov);
+    $("weightBody").innerHTML=p.weights.map(function(w,i){
+      return "<tr><td>"+state.assets[i].name+"</td><td>"+(w*100).toFixed(2)+"%</td><td>"+(rc[i]*100).toFixed(1)+"%</td></tr>";}).join("");
+    drawWeights(p);
+  }else $("weightBody").innerHTML="<tr><td colspan='3'>無可行組合</td></tr>";
+  function row(name,q){return "<tr><td>"+name+"</td><td>"+(q?pct(q.ret):"—")+"</td><td>"+(q?pct(q.vol):"—")+
+    "</td><td>"+(q&&isFinite(q.sharpe)?q.sharpe.toFixed(3):"—")+"</td><td>"+
+    (q?q.weights.map(function(w){return (w*100).toFixed(0)+"%";}).join(" / "):"—")+"</td></tr>";}
+  var eqW=inp.mu.map(function(){return 1/inp.mu.length;});
+  var eq=portfolioStats(eqW,inp.mu,inp.cov,inp.rf);
+  $("compareBody").innerHTML=row("◆ 最小變異數 GMV",gmv)+row("★ 切點組合（最大 Sharpe）",tan)+row("等權重組合",eq);
+}
+function setMode(longOnly){state.longOnly=longOnly;
+  $("btnShort").classList.toggle("on",!longOnly);
+  $("btnLong").classList.toggle("on",longOnly);render();}
+function setSelection(s){state.selection=s;
+  $("btnGMV").classList.toggle("on",s==="gmv");
+  $("btnTan").classList.toggle("on",s==="tangency");
+  $("btnCustom").classList.toggle("on",s==="custom");render();}
+$("btnShort").addEventListener("click",function(){setMode(false);});
+$("btnLong").addEventListener("click",function(){setMode(true);});
+$("btnGMV").addEventListener("click",function(){setSelection("gmv");});
+$("btnTan").addEventListener("click",function(){setSelection("tangency");});
+$("btnCustom").addEventListener("click",function(){setSelection("custom");});
+$("rngRf").addEventListener("input",render);
+$("rngTarget").addEventListener("input",function(){if(state.selection!=="custom")setSelection("custom");else render();});
+$("btnAdd").addEventListener("click",function(){
+  if(state.assets.length>=6)return;
+  state.assets.push({name:"資產 "+(state.assets.length+1),mu:6,vol:12});
+  state.corr.forEach(function(r){r.push(0.2);});
+  state.corr.push(state.assets.map(function(_,j){return j===state.assets.length-1?1:0.2;}));
+  buildInputs();render();});
+buildInputs();render();
+window.__app={matInverse:matInverse,solveLinear:solveLinear,cholesky:cholesky,isPSD:isPSD,
+  covarianceMatrix:covarianceMatrix,portfolioStats:portfolioStats,frontierConstants:frontierConstants,
+  frontierPoint:frontierPoint,gmvPortfolio:gmvPortfolio,tangencyPortfolio:tangencyPortfolio,
+  cmlReturn:cmlReturn,longOnlyPoint:longOnlyPoint,longOnlyGMV:longOnlyGMV,
+  longOnlyTangency:longOnlyTangency,efficientFrontier:efficientFrontier,
+  randomPortfolios:randomPortfolios,riskContributions:riskContributions,
+  state:state,inputs:inputs,setMode:setMode,setSelection:setSelection,render:render};
+</script>
+</body>
+</html>
